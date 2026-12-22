@@ -3234,3 +3234,224 @@ ${qrImageUrl}
     enhanceFooterSubtle();
     setInterval(enhanceFooterSubtle, 600);
 })();
+/* ==========================================================================
+   إصلاح فعلي لتشغيل كاميرا ماسح الـ QR (Html5Qrcode + Fallback للكاميرات)
+   ========================================================================== */
+
+(function fixRealQrCameraScanner() {
+    const toggleBtn = document.getElementById('btn-toggle-qr-scanner');
+    const container = document.getElementById('qr-reader-container');
+    const readerEl = document.getElementById('qr-reader');
+    const btnText = document.getElementById('qr-btn-text');
+
+    if (!toggleBtn || !container || !readerEl) return;
+
+    let qrInstance = null;
+    let isRunning = false;
+    let isBusy = false;
+    let lastScannedCode = '';
+    let lastScannedAt = 0;
+
+    function playScanBeep() {
+        try {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) return;
+            const ctx = new AudioCtx();
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(880, ctx.currentTime);
+            gain.gain.setValueAtTime(0.15, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.14);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.14);
+        } catch (e) {}
+    }
+
+    function showCameraError(msg) {
+        readerEl.innerHTML = `
+            <div class="p-4 text-xs text-rose-300 bg-rose-950/40 border border-rose-500/30 rounded-xl space-y-2">
+                <div class="font-bold">تعذر تشغيل الكاميرا</div>
+                <div class="text-slate-300 leading-relaxed">${msg}</div>
+            </div>
+        `;
+    }
+
+    function extractCodeFromQr(decodedText) {
+        const raw = String(decodedText || '').trim();
+        if (!raw) return '';
+
+        try {
+            const parsed = JSON.parse(raw);
+            if (parsed && parsed.code) return String(parsed.code).trim();
+        } catch (e) {}
+
+        const match = raw.match(/كود\s*:\s*([^\n\r]+)/i);
+        if (match && match[1]) return match[1].trim();
+
+        return raw;
+    }
+
+    function applyAttendanceForCode(code) {
+        if (!code) return;
+
+        const now = Date.now();
+        if (code === lastScannedCode && now - lastScannedAt < 2500) return;
+        lastScannedCode = code;
+        lastScannedAt = now;
+
+        playScanBeep();
+
+        const quickInput = document.getElementById('att-quick-code');
+        const quickBtn = document.getElementById('att-quick-add-btn');
+
+        if (quickInput && quickBtn) {
+            quickInput.value = code;
+            quickBtn.click();
+            return;
+        }
+
+        const groupSelect = document.getElementById('att-group-select');
+        const dateInput = document.getElementById('att-date-input');
+        const selectedGroup = groupSelect ? groupSelect.value : '';
+        const selectedDate = (dateInput && dateInput.value) ? dateInput.value : new Date().toISOString().split('T')[0];
+
+        const students = JSON.parse(localStorage.getItem('zaeem_students') || '[]');
+        const student = students.find(s =>
+            (s.code && String(s.code).toLowerCase() === code.toLowerCase()) ||
+            String(s.name || '').includes(code)
+        );
+
+        if (student && selectedGroup) {
+            const key = `att_rec_${selectedGroup}_${selectedDate}`;
+            const rec = JSON.parse(localStorage.getItem(key) || '{}');
+            rec[student.id] = 'PRESENT';
+            localStorage.setItem(key, JSON.stringify(rec));
+            if (typeof window.showNotification === 'function') {
+                window.showNotification('تم تسجيل الحضور', `تم تحضير ${student.name} (${student.code || ''})`, 'success');
+            }
+        }
+    }
+
+    async function stopCamera() {
+        isBusy = true;
+        try {
+            if (qrInstance && isRunning) {
+                await qrInstance.stop();
+            }
+        } catch (e) {}
+
+        try {
+            if (qrInstance) {
+                await qrInstance.clear();
+            }
+        } catch (e) {}
+
+        qrInstance = null;
+        isRunning = false;
+        readerEl.innerHTML = '';
+        container.classList.add('hidden');
+        if (btnText) btnText.textContent = 'فتح ماسح الـ QR';
+        isBusy = false;
+    }
+
+    async function startCamera() {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            container.classList.remove('hidden');
+            showCameraError('المتصفح لا يدعم الوصول للكاميرا أو الرابط غير آمن (يجب استخدام HTTPS أو localhost).');
+            return;
+        }
+
+        if (typeof Html5Qrcode === 'undefined') {
+            container.classList.remove('hidden');
+            showCameraError('مكتبة Html5Qrcode لم تُحمّل بعد. تأكد من الاتصال بالإنترنت وأعد تحميل الصفحة.');
+            return;
+        }
+
+        isBusy = true;
+        container.classList.remove('hidden');
+        readerEl.innerHTML = '<div class="p-4 text-xs text-cyan-300">جاري طلب إذن الكاميرا وتشغيلها...</div>';
+        if (btnText) btnText.textContent = 'إغلاق الماسح';
+
+        const onSuccess = (decodedText) => {
+            const code = extractCodeFromQr(decodedText);
+            applyAttendanceForCode(code);
+        };
+
+        const config = { fps: 12, qrbox: { width: 220, height: 220 } };
+
+        try {
+            qrInstance = new Html5Qrcode('qr-reader', false);
+
+            const attempts = [
+                { facingMode: 'environment' },
+                { facingMode: 'user' }
+            ];
+
+            let started = false;
+            let lastErr = null;
+
+            for (const camConstraint of attempts) {
+                try {
+                    await qrInstance.start(camConstraint, config, onSuccess, () => {});
+                    started = true;
+                    break;
+                } catch (err) {
+                    lastErr = err;
+                }
+            }
+
+            if (!started) {
+                const cameras = await Html5Qrcode.getCameras();
+                if (cameras && cameras.length > 0) {
+                    await qrInstance.start(cameras[0].id, config, onSuccess, () => {});
+                    started = true;
+                } else {
+                    throw lastErr || new Error('لم يتم العثور على كاميرا متاحة.');
+                }
+            }
+
+            isRunning = started;
+        } catch (err) {
+            isRunning = false;
+            const name = (err && err.name) || '';
+            if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+                showCameraError('تم رفض إذن الكاميرا. افتح إعدادات المتصفح لهذا الموقع واسمح باستخدام الكاميرا.');
+            } else if (name === 'NotFoundError') {
+                showCameraError('لم يتم العثور على كاميرا متصلة بالجهاز.');
+            } else {
+                showCameraError((err && err.message) || 'حدث خطأ أثناء فتح الكاميرا. تأكد أن الصفحة تعمل على HTTPS.');
+            }
+        } finally {
+            isBusy = false;
+        }
+    }
+
+    // إزالة أي مستمعات سابقة على الزر عبر استبداله بنسخة نظيفة مرة واحدة
+    const cleanBtn = toggleBtn.cloneNode(true);
+    toggleBtn.parentNode.replaceChild(cleanBtn, toggleBtn);
+
+    cleanBtn.addEventListener('click', async (e) => {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (isBusy) return;
+
+        if (isRunning || !container.classList.contains('hidden')) {
+            await stopCamera();
+        } else {
+            await startCamera();
+        }
+    }, true);
+
+    // إيقاف الكاميرا تلقائياً عند إغلاق مودال الحضور
+    const closeAttBtn = document.getElementById('close-attendance-modal-btn');
+    if (closeAttBtn) {
+        closeAttBtn.addEventListener('click', () => {
+            if (isRunning || !container.classList.contains('hidden')) {
+                stopCamera();
+            }
+        }, true);
+    }
+})();
