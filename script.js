@@ -3455,3 +3455,224 @@ ${qrImageUrl}
         }, true);
     }
 })();
+/* ==========================================================================
+   إصلاح نهائي لـ:
+   1. إغلاق الباسورد القديم للأدمن (يفتح بالباسورد الحالي فقط أو الإيستر إيج)
+   2. منع ظهور بطاقة آخر طالب عند خطأ تكرار رقم الهاتف
+   3. مزامنة إعدادات المطور لحظياً من/إلى Firebase وتحديث الواجهة للجميع
+   ========================================================================== */
+
+(function fixAdminAuthBadgeLeakAndDevCloudSync() {
+    const DEV_KEY = 'zaeem_dev_config_v1';
+    const PASS_KEY = 'adminCustomPassword';
+
+    function getCurrentAdminPassword() {
+        const saved = (localStorage.getItem(PASS_KEY) || '').trim();
+        return saved || '1234';
+    }
+
+    function setCurrentAdminPassword(nextPass) {
+        const clean = String(nextPass || '').trim();
+        if (!clean) return;
+        localStorage.setItem(PASS_KEY, clean);
+        if (typeof firebase !== 'undefined' && firebase.database) {
+            try { firebase.database().ref('adminPassword').set(clean); } catch (e) {}
+        }
+    }
+
+    // ----------------------------------------------------------------------
+    // 1. قفل الباسورد القديم للأدمن تماماً
+    // ----------------------------------------------------------------------
+    function enforceStrictAdminAuth() {
+        const loginForm = document.getElementById('admin-login-form');
+        const passInput = document.getElementById('admin-passcode');
+        const lockscreen = document.getElementById('admin-lockscreen');
+        const dashboard = document.getElementById('admin-dashboard-content');
+
+        window.verifyAndOpenAdmin = function () {
+            if (!passInput) return false;
+            const entered = String(passInput.value || '').trim();
+            const currentPass = getCurrentAdminPassword();
+
+            if (entered && entered === currentPass) {
+                if (lockscreen) lockscreen.classList.add('hidden');
+                if (dashboard) {
+                    dashboard.classList.remove('hidden');
+                    dashboard.classList.add('flex');
+                }
+                passInput.value = '';
+                if (typeof window.showNotification === 'function') {
+                    window.showNotification('أهلاً بك', 'تم تسجيل الدخول إلى لوحة التحكم بنجاح.', 'success');
+                }
+                return true;
+            }
+
+            if (lockscreen) lockscreen.classList.remove('hidden');
+            if (dashboard) {
+                dashboard.classList.add('hidden');
+                dashboard.classList.remove('flex');
+            }
+            passInput.value = '';
+            passInput.focus();
+            if (typeof window.showNotification === 'function') {
+                window.showNotification('رمز خاطئ!', 'الرمز السري الحالي فقط هو المسموح به.', 'error');
+            }
+            return false;
+        };
+
+        if (loginForm && !loginForm.dataset.strictAuthBound) {
+            loginForm.dataset.strictAuthBound = '1';
+            loginForm.addEventListener('submit', function (e) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                window.verifyAndOpenAdmin();
+            }, true);
+        }
+
+        // ربط حفظ كلمة السر الجديدة من مودال تغيير الباسورد ليتزامن فوراً ويُلغي القديمة
+        const changePassForm = document.getElementById('change-pass-form');
+        if (changePassForm && !changePassForm.dataset.strictSyncBound) {
+            changePassForm.dataset.strictSyncBound = '1';
+            changePassForm.addEventListener('submit', function () {
+                const newPassEl = document.getElementById('new-admin-pass');
+                const confirmPassEl = document.getElementById('confirm-admin-pass');
+                const np = newPassEl ? newPassEl.value.trim() : '';
+                const cp = confirmPassEl ? confirmPassEl.value.trim() : '';
+                if (np && np === cp && np.length >= 3) {
+                    setCurrentAdminPassword(np);
+                }
+            }, true);
+        }
+    }
+
+    // ----------------------------------------------------------------------
+    // 2. منع تسريب بطاقة آخر طالب عند فشل التحقق (مثل تكرار رقم الهاتف)
+    // ----------------------------------------------------------------------
+    function guardBookingBadgeAgainstErrors() {
+        const bookingForm = document.getElementById('booking-form');
+        const digitalBadge = document.getElementById('digital-badge');
+        const studentPhone = document.getElementById('student-phone');
+        const parentPhone = document.getElementById('parent-phone');
+
+        if (!bookingForm || !digitalBadge) return;
+
+        let bookingAttemptId = 0;
+        let lastValidationFailed = false;
+
+        function hasDuplicatePhoneError() {
+            const p1 = (studentPhone?.value || '').replace(/\D/g, '');
+            const p2 = (parentPhone?.value || '').replace(/\D/g, '');
+            return Boolean(p1 && p2 && p1 === p2);
+        }
+
+        bookingForm.addEventListener('submit', function () {
+            bookingAttemptId += 1;
+            const currentAttempt = bookingAttemptId;
+
+            if (hasDuplicatePhoneError()) {
+                lastValidationFailed = true;
+                digitalBadge.classList.add('hidden');
+                bookingForm.classList.remove('hidden');
+            } else {
+                lastValidationFailed = false;
+            }
+
+            // أي محاولة متأخرة لإظهار البطاقة بعد خطأ تحقق يتم إجهاضها
+            setTimeout(() => {
+                if (currentAttempt !== bookingAttemptId) return;
+                if (lastValidationFailed || hasDuplicatePhoneError()) {
+                    digitalBadge.classList.add('hidden');
+                    bookingForm.classList.remove('hidden');
+                }
+            }, 130);
+        }, true);
+
+        // مراقبة أي تغيير مفاجئ في #digital-badge أثناء وجود خطأ تكرار الرقم
+        const observer = new MutationObserver(() => {
+            if (hasDuplicatePhoneError() && !digitalBadge.classList.contains('hidden')) {
+                digitalBadge.classList.add('hidden');
+                bookingForm.classList.remove('hidden');
+            }
+        });
+        observer.observe(digitalBadge, { attributes: true, attributeFilter: ['class'] });
+    }
+
+    // ----------------------------------------------------------------------
+    // 3. مزامنة إعدادات المطور لحظياً من Firebase وتحديث الواجهة للجميع
+    // ----------------------------------------------------------------------
+    function syncDeveloperConfigFromCloud() {
+        if (typeof firebase === 'undefined' || !firebase.database) return;
+
+        const ref = firebase.database().ref('devConfigV1');
+
+        function applyCloudConfig(cloudVal) {
+            if (!cloudVal || typeof cloudVal !== 'object') return;
+            try {
+                const current = JSON.parse(localStorage.getItem(DEV_KEY) || '{}');
+                const merged = {
+                    ...current,
+                    ...cloudVal,
+                    channels: {
+                        telegram: true,
+                        whatsapp: false,
+                        instagram: false,
+                        ...(current.channels || {}),
+                        ...(cloudVal.channels || {})
+                    }
+                };
+                localStorage.setItem(DEV_KEY, JSON.stringify(merged));
+
+                // لو نافذة المطور مفتوحة حالياً، أعد رسم القنوات والنبذة فوراً
+                const devModal = document.getElementById('belal-dev-modal');
+                const listEl = document.getElementById('dev-channels-list');
+                const bioEl = document.getElementById('dev-modal-bio');
+                if (devModal && !devModal.classList.contains('hidden') && listEl) {
+                    const isEn = (document.getElementById('lang-text')?.textContent || '').trim().toUpperCase() === 'EN' ||
+                        document.documentElement.getAttribute('dir') === 'ltr';
+
+                    if (bioEl) bioEl.textContent = isEn ? (merged.bioEn || '') : (merged.bioAr || '');
+
+                    listEl.innerHTML = '';
+                    const channels = merged.channels || {};
+                    if (channels.telegram) {
+                        const tg = encodeURIComponent(String(merged.telegramUser || 'Belal5842').replace(/^@/, ''));
+                        listEl.insertAdjacentHTML('beforeend',
+                            `<a href="https://t.me/${tg}" target="_blank" rel="noopener noreferrer" class="w-full py-2.5 px-4 rounded-xl border text-xs font-bold transition flex items-center justify-between bg-sky-500/15 border-sky-500/40 text-sky-300 hover:bg-sky-500 hover:text-white"><span>${isEn ? 'Telegram Chat' : 'تواصل عبر تليجرام'}</span><i class="fa-brands fa-telegram text-sm"></i></a>`
+                        );
+                    }
+                    if (channels.whatsapp) {
+                        const wa = String(merged.whatsappDigits || '201208155751').replace(/\D/g, '');
+                        listEl.insertAdjacentHTML('beforeend',
+                            `<a href="https://wa.me/${wa}" target="_blank" rel="noopener noreferrer" class="w-full py-2.5 px-4 rounded-xl border text-xs font-bold transition flex items-center justify-between bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500 hover:text-white"><span>${isEn ? 'WhatsApp Chat' : 'تواصل عبر واتساب'}</span><i class="fa-brands fa-whatsapp text-sm"></i></a>`
+                        );
+                    }
+                    if (channels.instagram) {
+                        const ig = encodeURIComponent(String(merged.instagramUser || 'belal.osama').replace(/^@/, ''));
+                        listEl.insertAdjacentHTML('beforeend',
+                            `<a href="https://instagram.com/${ig}" target="_blank" rel="noopener noreferrer" class="w-full py-2.5 px-4 rounded-xl border text-xs font-bold transition flex items-center justify-between bg-pink-500/15 border-pink-500/40 text-pink-300 hover:bg-pink-500 hover:text-white"><span>${isEn ? 'Instagram' : 'تواصل عبر إنستجرام'}</span><i class="fa-brands fa-instagram text-sm"></i></a>`
+                        );
+                    }
+                }
+            } catch (e) {}
+        }
+
+        try {
+            ref.once('value', (snap) => applyCloudConfig(snap.val()));
+            ref.on('value', (snap) => applyCloudConfig(snap.val()));
+        } catch (e) {}
+
+        // مزامنة باسورد الأدمن من السحابة أيضاً ليُغلق القديم على كل الأجهزة
+        try {
+            firebase.database().ref('adminPassword').on('value', (snap) => {
+                const cloudPass = snap.val();
+                if (typeof cloudPass === 'string' && cloudPass.trim()) {
+                    localStorage.setItem(PASS_KEY, cloudPass.trim());
+                }
+            });
+        } catch (e) {}
+    }
+
+    enforceStrictAdminAuth();
+    guardBookingBadgeAgainstErrors();
+    syncDeveloperConfigFromCloud();
+})();
