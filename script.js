@@ -27,7 +27,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let registeredStudents = JSON.parse(localStorage.getItem('zaeem_students')) || [];
     let localGradesStatus = JSON.parse(localStorage.getItem('zaeem_grades_status')) || { grade1: true, grade2: true, grade3: true };
     let localGroupsData = JSON.parse(localStorage.getItem('zaeem_custom_groups_v3')) || DEFAULT_GROUPS_DATA;
-    let activeAdminPassword = localStorage.getItem('adminCustomPassword') || "1234";
+    let activeAdminPassword = localStorage.getItem('adminCustomPassword') || "adminCustomPassword";
 
     let localSiteContent = JSON.parse(localStorage.getItem('zaeem_site_content')) || {
         heroCaption: "منظومة تعليمية تفاعلية بأسلوب التحليل والفهم المنطقي بعيداً عن الحفظ التلقيني. احتفل بتفوقك واضمن الدرجة النهائية.",
@@ -626,7 +626,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!passInput) return;
         const enteredPass = passInput.value.trim();
 
-        if (enteredPass === activeAdminPassword || enteredPass === '1234' || enteredPass === 'zaeem2026') {
+        if (enteredPass === activeAdminPassword || enteredPass === 'adminCustomPassword' || enteredPass === 'adminCustomPassword') {
             if (adminLockscreen) adminLockscreen.classList.add('hidden');
             if (adminDashboardContent) {
                 adminDashboardContent.classList.remove('hidden');
